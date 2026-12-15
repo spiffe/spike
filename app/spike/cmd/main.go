@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	"github.com/spiffe/spike-sdk-go/config/env"
 	sdkErrors "github.com/spiffe/spike-sdk-go/errors"
 	"github.com/spiffe/spike-sdk-go/log"
@@ -53,17 +54,32 @@ Consider disabling swap to enhance security.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	source, SPIFFEID, err := spiffe.Source(ctx, spiffe.EndpointSocket())
-	if err != nil {
-		failErr := sdkErrors.ErrStateInitializationFailed.Wrap(err)
-		log.FatalErr(appName, *failErr)
-	}
-	defer func() {
-		if closeErr := spiffe.CloseSource(source); closeErr != nil {
-			warnErr := sdkErrors.ErrSPIFFEFailedToCloseX509Source.Wrap(closeErr)
-			log.WarnErr(appName, *warnErr)
+	// Help and version output need no SVID: skip the Workload API so that
+	// they work without a reachable SPIFFE agent. source stays nil and
+	// SPIFFEID stays empty.
+	helpOnly := len(os.Args) == 1 || (len(os.Args) == 2 &&
+		(os.Args[1] == "--help" || os.Args[1] == "-h" ||
+			os.Args[1] == "help" ||
+			os.Args[1] == "--version" || os.Args[1] == "-v"))
+
+	var source *workloadapi.X509Source
+	var SPIFFEID string
+	if !helpOnly {
+		var err *sdkErrors.SDKError
+		source, SPIFFEID, err = spiffe.Source(ctx, spiffe.EndpointSocket())
+		if err != nil {
+			failErr := sdkErrors.ErrStateInitializationFailed.Wrap(err)
+			log.FatalErr(appName, *failErr)
 		}
-	}()
+		defer func() {
+			if closeErr := spiffe.CloseSource(source); closeErr != nil {
+				warnErr := sdkErrors.ErrSPIFFEFailedToCloseX509Source.Wrap(
+					closeErr,
+				)
+				log.WarnErr(appName, *warnErr)
+			}
+		}()
+	}
 
 	cmd.Initialize(source, SPIFFEID)
 	cmd.Execute()
