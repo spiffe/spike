@@ -177,7 +177,7 @@ func TestPilotWarnsWhenNexusUnreachable(t *testing.T) {
 		return
 	}
 
-	if !strings.Contains(res.stderr, "Failed to connect to SPIKE Nexus") {
+	if !strings.Contains(res.stderr, "failed to connect to SPIKE Nexus") {
 		t.Fatalf("expected a connection-failure warning on stderr; "+
 			"stdout=%q stderr=%q", res.stdout, res.stderr)
 	}
