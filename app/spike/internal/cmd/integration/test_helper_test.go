@@ -10,13 +10,76 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
+
+// uniqueSuffix returns a suffix that keeps the secret paths of one test
+// invocation apart from every other test and every earlier run against
+// the same live environment.
+//
+// Returns:
+//   - string: The process ID and the current time in nanoseconds.
+func uniqueSuffix() string {
+	return fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+}
+
+// runSpikeOK runs spike with a 30-second timeout and no stdin, and fails
+// the test unless the command exits with status 0 in time.
+//
+// Parameters:
+//   - t: The test, failed when the command times out or exits non-zero.
+//   - args: The command-line arguments passed to spike.
+//
+// Returns:
+//   - spikeResult: The captured result of the successful invocation.
+func runSpikeOK(t *testing.T, args ...string) spikeResult {
+	t.Helper()
+
+	res := runSpike(t, 30*time.Second, nil, nil, args...)
+	if res.timedOut || res.exitCode != 0 {
+		t.Fatalf("spike %s failed (exit %d, timedOut %v); "+
+			"stdout=%q stderr=%q", strings.Join(args, " "),
+			res.exitCode, res.timedOut, res.stdout, res.stderr)
+		return spikeResult{}
+	}
+	return res
+}
+
+// requireNotFound fails the test unless res is the Pilot's answer to a
+// secret (or secret version) that does not exist or is deleted: exit
+// status 1, "Error: resource not found" on stderr, and no data on stdout.
+//
+// Parameters:
+//   - t: The test, failed when res is anything else.
+//   - res: The result of the spike invocation under test.
+//   - what: A short description of the invocation, for failure messages.
+func requireNotFound(t *testing.T, res spikeResult, what string) {
+	t.Helper()
+
+	if res.timedOut {
+		t.Fatalf("%s timed out; stderr=%q", what, res.stderr)
+		return
+	}
+	if res.exitCode != 1 {
+		t.Errorf("%s: expected exit status 1, got %d; stderr=%q",
+			what, res.exitCode, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "Error: resource not found") {
+		t.Errorf("%s: expected \"Error: resource not found\" on stderr; "+
+			"stderr=%q", what, res.stderr)
+	}
+	if strings.TrimSpace(res.stdout) != "" {
+		t.Errorf("%s: expected no data on stdout; stdout=%q",
+			what, res.stdout)
+	}
+}
 
 // runSpike execs the `spike` binary (resolved from PATH, honoring the
 // project's PATH-based harness convention) with the given args, optional

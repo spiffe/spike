@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -272,5 +273,152 @@ func TestPilotDeniesWhenNexusUninitialized(t *testing.T) {
 	if strings.TrimSpace(last.stdout) != "" {
 		t.Errorf("expected no secret data on stdout when uninitialized; "+
 			"stdout=%q", last.stdout)
+	}
+}
+
+// TestPilotGetFailsAfterDelete proves that reading a deleted secret is an
+// error the operator can see and script against: exit status 1, a
+// not-found message on stderr, and neither the value nor any other data
+// on stdout.
+func TestPilotGetFailsAfterDelete(t *testing.T) {
+	requireHealthyEnv(t)
+
+	suffix := uniqueSuffix()
+	path := "integration/get-after-delete/" + suffix
+	password := "deleted-" + suffix
+
+	runSpikeOK(t, "secret", "put", path, "password="+password)
+	t.Cleanup(func() {
+		_ = runSpike(t, 15*time.Second, nil, nil,
+			"secret", "delete", path)
+	})
+
+	runSpikeOK(t, "secret", "delete", path)
+
+	gone := runSpike(t, 30*time.Second, nil, nil, "secret", "get", path)
+	requireNotFound(t, gone, "secret get after delete")
+	if strings.Contains(gone.stdout+gone.stderr, password) {
+		t.Errorf("the deleted value leaked into the output; "+
+			"stdout=%q stderr=%q", gone.stdout, gone.stderr)
+	}
+}
+
+// TestPilotSecretDeleteUndeleteGet deletes a secret, proves it cannot be
+// read, undeletes it, and proves the original value reads back.
+//
+// The undelete names version 1 explicitly. Without -v, the Pilot sends
+// version 0 ("the current version"), and once the only version is
+// deleted the secret has no current version, so Nexus finds nothing to
+// undelete.
+func TestPilotSecretDeleteUndeleteGet(t *testing.T) {
+	requireHealthyEnv(t)
+
+	suffix := uniqueSuffix()
+	path := "integration/undelete/" + suffix
+	password := "undelete-" + suffix
+
+	runSpikeOK(t, "secret", "put", path, "password="+password)
+	t.Cleanup(func() {
+		_ = runSpike(t, 15*time.Second, nil, nil,
+			"secret", "delete", path)
+	})
+
+	runSpikeOK(t, "secret", "delete", path)
+
+	gone := runSpike(t, 30*time.Second, nil, nil, "secret", "get", path)
+	requireNotFound(t, gone, "secret get after delete")
+
+	runSpikeOK(t, "secret", "undelete", path, "-v", "1")
+
+	revived := runSpikeOK(t, "secret", "get", path)
+	if !strings.Contains(revived.stdout, "password: "+password) {
+		t.Fatalf("undeleted value not on stdout; stdout=%q stderr=%q",
+			revived.stdout, revived.stderr)
+	}
+}
+
+// TestPilotSecretVersioning writes two versions of one secret, reads each
+// back by number, then deletes version 1 and proves that only version 1
+// is gone: version 2 still reads back by number and as the current
+// version.
+func TestPilotSecretVersioning(t *testing.T) {
+	requireHealthyEnv(t)
+
+	suffix := uniqueSuffix()
+	path := "integration/versions/" + suffix
+	v1 := "v1-" + suffix
+	v2 := "v2-" + suffix
+
+	runSpikeOK(t, "secret", "put", path, "password="+v1)
+	t.Cleanup(func() {
+		_ = runSpike(t, 15*time.Second, nil, nil,
+			"secret", "delete", path, "-v", "1,2")
+	})
+	runSpikeOK(t, "secret", "put", path, "password="+v2)
+
+	// --- each version reads back its own value, and only its own ---
+	for _, tc := range []struct {
+		version, want, other string
+	}{
+		{"1", v1, v2},
+		{"2", v2, v1},
+	} {
+		got := runSpikeOK(t, "secret", "get", path, "-v", tc.version)
+		if !strings.Contains(got.stdout, "password: "+tc.want) {
+			t.Fatalf("version %s: value %q not on stdout; stdout=%q",
+				tc.version, tc.want, got.stdout)
+			return
+		}
+		if strings.Contains(got.stdout, tc.other) {
+			t.Errorf("version %s: the other version's value %q is on "+
+				"stdout; stdout=%q", tc.version, tc.other, got.stdout)
+		}
+	}
+
+	// --- delete version 1 only ---
+	runSpikeOK(t, "secret", "delete", path, "-v", "1")
+
+	gone := runSpike(t, 30*time.Second, nil, nil,
+		"secret", "get", path, "-v", "1")
+	requireNotFound(t, gone, "secret get -v 1 after deleting version 1")
+
+	// --- version 2 is untouched, by number and as the current version ---
+	for _, args := range [][]string{
+		{"secret", "get", path, "-v", "2"},
+		{"secret", "get", path},
+	} {
+		got := runSpikeOK(t, args...)
+		if !strings.Contains(got.stdout, "password: "+v2) {
+			t.Errorf("spike %s: version 2 value not on stdout after "+
+				"deleting version 1; stdout=%q",
+				strings.Join(args, " "), got.stdout)
+		}
+	}
+}
+
+// TestPilotSecretListShowsEveryPath writes two secrets and proves that
+// both paths appear in the human-readable listing, one "- <path>" line
+// each.
+func TestPilotSecretListShowsEveryPath(t *testing.T) {
+	requireHealthyEnv(t)
+
+	prefix := "integration/list/" + uniqueSuffix()
+	paths := []string{prefix + "/first", prefix + "/second"}
+
+	for _, path := range paths {
+		runSpikeOK(t, "secret", "put", path, "username=spike")
+		t.Cleanup(func() {
+			_ = runSpike(t, 15*time.Second, nil, nil,
+				"secret", "delete", path)
+		})
+	}
+
+	list := runSpikeOK(t, "secret", "list")
+	lines := strings.Split(list.stdout, "\n")
+	for _, path := range paths {
+		if !slices.Contains(lines, "- "+path) {
+			t.Errorf("%s is missing from the secret listing; stdout=%q",
+				path, list.stdout)
+		}
 	}
 }

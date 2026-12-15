@@ -60,10 +60,7 @@ const (
 // restore, and finally proof that the pre-crash data is readable again.
 // The stages depend on each other and run in order.
 func TestStateLifecycle(t *testing.T) {
-	rootKey := &[crypto.AES256KeySize]byte{}
-	for i := range rootKey {
-		rootKey[i] = byte(i + 1)
-	}
+	rootKey := testRootKey()
 
 	// Stage 1: initialize and verify the root key is cached.
 	state.Initialize(rootKey)
