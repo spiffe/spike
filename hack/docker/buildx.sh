@@ -17,25 +17,12 @@ fi
 TARGET_ARCH=$1
 APP=$2
 
-# Set common environment variables
-export CGO_ENABLED=1
-export GOARCH=$TARGET_ARCH
-
-if [ "$TARGET_ARCH" = "amd64" ]; then
-  export CC=x86_64-linux-gnu-gcc
-  export CXX=x86_64-linux-gnu-g++
-  export AR=x86_64-linux-gnu-ar
-elif [ "$TARGET_ARCH" = "arm64" ]; then
-  export CC=aarch64-linux-gnu-gcc
-  export CXX=aarch64-linux-gnu-g++
-  export AR=aarch64-linux-gnu-ar
-else
+if [ "$TARGET_ARCH" != "amd64" ] && [ "$TARGET_ARCH" != "arm64" ]; then
   echo "Error: Supported architectures are amd64 and arm64"
   exit 1
 fi
 
-echo "Building $APP for $TARGET_ARCH with CGO_ENABLED=1"
-echo "CC=$CC"
+export GOARCH=$TARGET_ARCH
 
 # Determine if this app needs CGO
 NEEDS_CGO=false
@@ -43,18 +30,28 @@ case $APP in
   nexus)
     NEEDS_CGO=true
     ;;
-  pilot|keeper|bootstrap)
+  spike|pilot|keeper|bootstrap|demo)
     NEEDS_CGO=false
     ;;
 esac
 
 if [ "$NEEDS_CGO" = "true" ]; then
   export CGO_ENABLED=1
-  # Set cross-compile toolchain...
+  if [ "$TARGET_ARCH" = "amd64" ]; then
+    export CC=x86_64-linux-gnu-gcc
+    export CXX=x86_64-linux-gnu-g++
+    export AR=x86_64-linux-gnu-ar
+  else
+    export CC=aarch64-linux-gnu-gcc
+    export CXX=aarch64-linux-gnu-g++
+    export AR=aarch64-linux-gnu-ar
+  fi
+  echo "Building $APP for $TARGET_ARCH with CGO_ENABLED=1"
+  echo "CC=$CC"
   echo "Building $APP with CGO enabled (for SQLite)"
 else
   export CGO_ENABLED=0
-  echo "Building $APP as static binary (no CGO needed)"
+  echo "Building $APP for $TARGET_ARCH as static binary (no CGO needed)"
 fi
 
 # Build with proper flags

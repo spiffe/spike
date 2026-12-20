@@ -15,17 +15,6 @@ ENV GOOS=$TARGETOS \
 
 WORKDIR /workspace
 
-# Install cross-compilation tools
-RUN apt-get update && apt-get install -y \
-    gcc-x86-64-linux-gnu \
-    g++-x86-64-linux-gnu \
-    gcc-aarch64-linux-gnu \
-    g++-aarch64-linux-gnu \
-    libc6-dev-arm64-cross \
-    libc6-dev-amd64-cross \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
-
 # Download dependencies first (better layer caching)
 COPY go.mod go.sum ./
 # Copy local SDK (required when using replace directive for development)
