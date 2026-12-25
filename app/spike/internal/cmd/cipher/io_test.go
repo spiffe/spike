@@ -5,10 +5,16 @@
 package cipher
 
 import (
+	"context"
+	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/spiffe/spike-sdk-go/net"
 )
 
 func TestOpenInput_Stdin(t *testing.T) {
@@ -69,6 +75,61 @@ func TestOpenInput_ValidFile(t *testing.T) {
 	// Cleanup should close the file
 	if closeErr := cleanup(); closeErr != nil {
 		t.Errorf("cleanup() error = %v, want nil", closeErr)
+	}
+}
+
+// TestOpenInput_FileAsRequestBody sends the input file the way the SDK's
+// stream mode does. The HTTP client closes the request body before the server
+// can see its end, so the cleanup must still own the file afterward.
+func TestOpenInput_FileAsRequestBody(t *testing.T) {
+	const content = "test content for posting"
+	inFile := filepath.Join(t.TempDir(), "test-input.txt")
+	if err := os.WriteFile(inFile, []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to create test file: %v", err)
+	}
+
+	// Echo the body, reading it to the end before responding, as Nexus does.
+	server := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			body, readErr := io.ReadAll(r.Body)
+			if readErr != nil {
+				t.Errorf("Failed to read request body: %v", readErr)
+			}
+			if _, writeErr := w.Write(body); writeErr != nil {
+				t.Errorf("Failed to write response: %v", writeErr)
+			}
+		}))
+	defer server.Close()
+
+	in, cleanup, openErr := openInput(inFile)
+	if openErr != nil {
+		t.Fatalf("openInput(%q) error = %v, want nil", inFile, openErr)
+	}
+
+	resp, postErr := net.StreamPost(
+		context.Background(), server.Client(), server.URL, in,
+	)
+	if postErr != nil {
+		t.Fatalf("StreamPost() error = %v, want nil", postErr)
+	}
+	got, readErr := io.ReadAll(resp)
+	if readErr != nil {
+		t.Errorf("Failed to read response: %v", readErr)
+	}
+	if closeErr := resp.Close(); closeErr != nil {
+		t.Errorf("Failed to close response: %v", closeErr)
+	}
+	if string(got) != content {
+		t.Errorf("Server received %q, want %q", got, content)
+	}
+
+	if closeErr := cleanup(); closeErr != nil {
+		t.Errorf("cleanup() error = %v, want nil", closeErr)
+	}
+
+	// The cleanup must release the file, not just report success.
+	if _, err := in.Read(make([]byte, 1)); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("Read() after cleanup error = %v, want %v", err, os.ErrClosed)
 	}
 }
 

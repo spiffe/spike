@@ -54,7 +54,8 @@ func closeOnce(
 //   - inFile: Input file path (empty string means stdin)
 //
 // Returns:
-//   - io.ReadCloser: Reader for the input source
+//   - io.ReadCloser: Reader for the input source; an input file is closed
+//     by the cleanup function, not by closing this reader
 //   - func() *sdkErrors.SDKError: Cleanup function that closes the file
 //     (safe to call more than once; it never closes stdin)
 //   - *sdkErrors.SDKError: File opening errors
@@ -86,7 +87,9 @@ func openInput(
 		return nil, closeOnce(nil, nil, ""), failErr
 	}
 
-	return f, closeOnce(
+	// The SDK sends the reader as an HTTP request body, which net/http closes
+	// after sending. Hide Close so that the cleanup is the only closer.
+	return io.NopCloser(f), closeOnce(
 		f, sdkErrors.ErrFSFileCloseFailed, "input file "+inFile,
 	), nil
 }
